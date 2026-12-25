@@ -1,32 +1,32 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Sidebar } from "./Sidebar";
 import { useOfflineQueue } from "@/lib/store";
-import { api } from "@/lib/api";
+import { syncQueue } from "@/lib/sync";
 import { CloudUpload, WifiOff } from "lucide-react";
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { queue, dequeue } = useOfflineQueue();
+  const queue = useOfflineQueue((s) => s.queue);
   const [syncing, setSyncing] = useState(false);
+  const failed = queue.filter((o) => o.error);
 
   const sync = async () => {
-    if (queue.length === 0 || syncing) return;
     setSyncing(true);
-    for (const item of [...queue]) {
-      try {
-        await api.createOrder(item.lines, item.payment, item.note);
-        dequeue(item.id);
-      } catch {
-        break;
-      }
-    }
+    await syncQueue(true);
     setSyncing(false);
   };
 
   useEffect(() => {
-    const onOnline = () => sync();
-    window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
-  });
+    // The browser only reports "online" when its own network returns, not when the
+    // server does, so also try on load and every 30 seconds.
+    const auto = () => void syncQueue();
+    auto();
+    const timer = setInterval(auto, 30_000);
+    window.addEventListener("online", auto);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", auto);
+    };
+  }, []);
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
@@ -38,6 +38,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               <WifiOff size={14} className="text-warn shrink-0" />
               <span>
                 <strong>{queue.length}</strong> transaksi offline tersimpan di perangkat.
+                {failed.length > 0 && (
+                  <span className="text-error">
+                    {" "}
+                    {failed.length} ditolak: {failed[0].error}
+                  </span>
+                )}
               </span>
             </div>
             <button

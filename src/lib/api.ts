@@ -25,6 +25,16 @@ export interface OrderLineDTO {
   note?: string;
 }
 
+export interface CreateOrderDTO {
+  id: string;
+  lines: OrderLineDTO[];
+  payment: string;
+  note?: string;
+  paid?: number;
+  offline?: boolean;
+  created_at?: string;
+}
+
 export interface OrderDTO {
   id: string;
   total: number;
@@ -32,6 +42,7 @@ export interface OrderDTO {
   payment: string;
   note: string;
   created_at: string;
+  paid?: number | null;
 }
 
 export interface OrderDetailDTO extends OrderDTO {
@@ -61,6 +72,15 @@ export interface DailyReportItem {
   count: number;
 }
 
+// The database is on this device, so an order either saves or fails: nothing to queue.
+export function isUnreachable(_error: unknown): boolean {
+  return false;
+}
+
+export function errorMessage(e: unknown): string {
+  return typeof e === "string" && e ? e : "Gagal menyimpan. Coba lagi.";
+}
+
 export const api = {
   listItems: () => invoke<ItemDTO[]>("list_items"),
   createItem: (b: Omit<ItemDTO, "id">) =>
@@ -74,12 +94,7 @@ export const api = {
   updateCategory: (id: string, name: string) =>
     invoke<void>("update_category", { id, name }),
   deleteCategory: (id: string) => invoke<void>("delete_category", { id }),
-  createOrder: (lines: OrderLineDTO[], payment?: string, note?: string) =>
-    invoke<{ id: string; total: number; payment: string }>("create_order", {
-      lines,
-      payment: payment ?? "tunai",
-      note: note ?? "",
-    }),
+  createOrder: (order: CreateOrderDTO) => invoke<OrderDTO>("create_order", { order }),
   listOrders: () => invoke<OrderDTO[]>("list_orders"),
   getOrder: (id: string) => invoke<OrderDetailDTO>("get_order", { id }),
   ordersToday: () => invoke<TodayStats>("orders_today"),

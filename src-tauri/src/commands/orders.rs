@@ -1,6 +1,5 @@
 use crate::models::{
-    CreateOrderLine, CreateOrderResult, Item, Order, OrderDetail, OrderLine, PaymentSummary,
-    TodayStats,
+    CreateOrder, Order, OrderDetail, OrderLine, PaymentSummary, TodayStats, MAX_PRICE, MAX_QTY,
 };
 use sqlx::{Row, SqlitePool};
 use tauri::State;
@@ -11,101 +10,158 @@ fn uid() -> String {
 }
 
 #[tauri::command]
-pub async fn create_order(
-    db: State<'_, SqlitePool>,
-    lines: Vec<CreateOrderLine>,
-    payment: String,
-    note: String,
-) -> Result<CreateOrderResult, String> {
-    if lines.is_empty() {
-        return Err("Baris pesanan tidak boleh kosong".into());
+pub async fn create_order(db: State<'_, SqlitePool>, order: CreateOrder) -> Result<Order, String> {
+    save_order(&db, order).await.map(|(saved, _)| saved)
+}
+
+async fn find_order(db: &SqlitePool, id: &str) -> Result<Option<Order>, String> {
+    sqlx::query_as::<_, Order>(
+        "SELECT id, total, status, payment, note, created_at, paid FROM orders WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// An order with this id is already stored: the cashier screen is retrying.
+fn already_saved(order: Order, total: i64) -> Result<(Order, bool), String> {
+    if order.total != total {
+        return Err("Nomor order sudah dipakai order lain".into());
+    }
+    Ok((order, false))
+}
+
+/// Validate and store an order. Returns the order and whether it was newly created.
+pub async fn save_order(db: &SqlitePool, body: CreateOrder) -> Result<(Order, bool), String> {
+    let bad = |msg: &str| Err(msg.to_string());
+
+    if body.lines.is_empty() {
+        return bad("Keranjang kosong");
+    }
+    if !["tunai", "qris", "transfer"].contains(&body.payment.as_str()) {
+        return bad("Metode pembayaran tidak valid");
+    }
+    let mut total: i64 = 0;
+    for line in &body.lines {
+        if !(1..=MAX_QTY).contains(&line.qty) {
+            return bad("Jumlah barang tidak valid");
+        }
+        if !(0..=MAX_PRICE).contains(&line.unit_price) {
+            return bad("Harga barang tidak valid");
+        }
+        total += line.qty * line.unit_price;
     }
 
-    let mut total: i64 = 0;
-    let mut validated_lines = Vec::with_capacity(lines.len());
+    let order_id = match body.id {
+        Some(id) => {
+            let ok = (1..=64).contains(&id.len())
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !ok {
+                return bad("Nomor order tidak valid");
+            }
+            // Before the price check: a retry must succeed even if prices changed since.
+            if let Some(order) = find_order(db, &id).await? {
+                return already_saved(order, total);
+            }
+            id
+        }
+        None => uid(),
+    };
+
+    // A live sale must match the catalog, otherwise the receipt and the books differ.
+    // An offline sale is already done, so its receipt is the truth.
+    if !body.offline {
+        for line in &body.lines {
+            let price: Option<i64> = sqlx::query_scalar("SELECT price FROM items WHERE id = ?")
+                .bind(&line.item_id)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            if price.is_some_and(|p| p != line.unit_price) {
+                return Err(format!(
+                    "Harga {} sudah berubah. Cek total, lalu bayar lagi.",
+                    line.name
+                ));
+            }
+        }
+    }
+
+    let paid = if body.payment == "tunai" { body.paid } else { None };
+    if paid.is_some_and(|p| p < total) {
+        return bad("Uang diterima kurang dari total");
+    }
+
+    let now = chrono::Local::now();
+    let created_at = match body.created_at.filter(|_| body.offline) {
+        Some(s) => match chrono::DateTime::parse_from_rfc3339(&s) {
+            // A device clock running ahead must not put sales in the future.
+            Ok(t) => t.with_timezone(&chrono::Local).min(now),
+            Err(_) => return bad("Waktu transaksi tidak valid"),
+        },
+        None => now,
+    }
+    .to_rfc3339();
 
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-
-    for line in &lines {
-        if line.qty <= 0 {
-            return Err("Kuantitas barang harus lebih dari 0".into());
-        }
-
-        let db_item = sqlx::query_as::<_, Item>(
-            "SELECT id, name, price, category_id, unit, is_service, pinned FROM items WHERE id = ?",
-        )
-        .bind(&line.item_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        let (unit_price, item_name, unit) = match db_item {
-            Some(it) => (it.price, it.name, it.unit),
-            None => {
-                if line.unit_price < 0 {
-                    return Err("Harga satuan tidak boleh negatif".into());
-                }
-                (line.unit_price, line.name.clone(), line.unit.clone())
-            }
-        };
-
-        total += line.qty * unit_price;
-        validated_lines.push((
-            line.item_id.clone(),
-            item_name,
-            unit,
-            line.qty,
-            unit_price,
-            line.note.clone(),
-        ));
-    }
-
-    let order_id = uid();
-    let now = chrono::Local::now().to_rfc3339();
-
-    sqlx::query(
-        "INSERT INTO orders (id, total, status, payment, note, created_at) VALUES (?,?,?,?,?,?)",
+    let inserted = sqlx::query(
+        "INSERT INTO orders (id, total, status, payment, note, created_at, paid) \
+         VALUES (?,?,'paid',?,?,?,?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(&order_id)
     .bind(total)
-    .bind("paid")
-    .bind(&payment)
-    .bind(&note)
-    .bind(&now)
+    .bind(&body.payment)
+    .bind(&body.note)
+    .bind(&created_at)
+    .bind(paid)
     .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .rows_affected();
 
-    for (item_id, name, unit, qty, unit_price, line_note) in validated_lines {
+    if inserted == 0 {
+        // The same order arrived twice at the same moment.
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        let order = find_order(db, &order_id).await?.ok_or("Order tidak ditemukan")?;
+        return already_saved(order, total);
+    }
+
+    for line in &body.lines {
         sqlx::query(
-            "INSERT INTO order_lines (id, order_id, item_id, name, unit, qty, unit_price, note) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO order_lines \
+             (id, order_id, item_id, name, unit, qty, unit_price, note) \
+             VALUES (?,?,?,?,?,?,?,?)",
         )
         .bind(uid())
         .bind(&order_id)
-        .bind(&item_id)
-        .bind(&name)
-        .bind(&unit)
-        .bind(qty)
-        .bind(unit_price)
-        .bind(&line_note)
+        .bind(&line.item_id)
+        .bind(&line.name)
+        .bind(&line.unit)
+        .bind(line.qty)
+        .bind(line.unit_price)
+        .bind(&line.note)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
     }
-
     tx.commit().await.map_err(|e| e.to_string())?;
 
-    Ok(CreateOrderResult {
+    let order = Order {
         id: order_id,
         total,
-        payment,
-    })
+        status: "paid".into(),
+        payment: body.payment,
+        note: body.note,
+        created_at,
+        paid,
+    };
+    Ok((order, true))
 }
 
 #[tauri::command]
 pub async fn list_orders(db: State<'_, SqlitePool>) -> Result<Vec<Order>, String> {
     sqlx::query_as::<_, Order>(
-        "SELECT id, total, status, payment, note, created_at FROM orders ORDER BY created_at DESC",
+        "SELECT id, total, status, payment, note, created_at, paid FROM orders ORDER BY created_at DESC",
     )
     .fetch_all(&*db)
     .await
@@ -114,14 +170,7 @@ pub async fn list_orders(db: State<'_, SqlitePool>) -> Result<Vec<Order>, String
 
 #[tauri::command]
 pub async fn get_order(db: State<'_, SqlitePool>, id: String) -> Result<OrderDetail, String> {
-    let order = sqlx::query_as::<_, Order>(
-        "SELECT id, total, status, payment, note, created_at FROM orders WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&*db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Order tidak ditemukan".to_string())?;
+    let order = find_order(&db, &id).await?.ok_or("Order tidak ditemukan")?;
 
     let lines = sqlx::query_as::<_, OrderLine>(
         "SELECT id, order_id, item_id, name, unit, qty, unit_price, note FROM order_lines WHERE order_id = ?",

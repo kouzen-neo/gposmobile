@@ -44,13 +44,13 @@ export default function LaporanPage() {
   const filteredOrders = useMemo(() => {
     const now = new Date();
     const todayStr = now.toLocaleDateString("en-CA");
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+    const firstDay = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000)
       .toLocaleDateString("en-CA");
 
     return orders.filter((o) => {
       const orderDate = o.created_at.slice(0, 10);
       if (period === "today" && orderDate !== todayStr) return false;
-      if (period === "7days" && orderDate < sevenDaysAgo) return false;
+      if (period === "7days" && orderDate < firstDay) return false;
       if (payment !== "all" && o.payment.toLowerCase() !== payment) return false;
       if (search.trim()) {
         const q = search.toLowerCase().trim();

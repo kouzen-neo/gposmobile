@@ -14,6 +14,7 @@ interface Props {
   payment: string;
   paid: number;
   change: number;
+  createdAt: string;
   offline?: boolean;
   onNewOrder: () => void;
 }
@@ -33,18 +34,19 @@ export function ThermalReceipt({
   payment,
   paid,
   change,
+  createdAt,
   offline,
   onNewOrder,
 }: Props) {
   const mounted = useIsMounted();
 
-  const now = new Date();
-  const dateStr = now.toLocaleDateString("id-ID", {
+  const time = new Date(createdAt);
+  const dateStr = time.toLocaleDateString("id-ID", {
     day: "numeric",
     month: "short",
     year: "numeric",
   });
-  const timeStr = now.toLocaleTimeString("id-ID", {
+  const timeStr = time.toLocaleTimeString("id-ID", {
     hour: "2-digit",
     minute: "2-digit",
   });

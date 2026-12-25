@@ -5,12 +5,20 @@ use tauri::State;
 
 #[tauri::command]
 pub async fn daily_report(db: State<'_, SqlitePool>) -> Result<Vec<DailyReportItem>, String> {
+    last_seven_days(&db).await
+}
+
+pub async fn last_seven_days(db: &SqlitePool) -> Result<Vec<DailyReportItem>, String> {
+    let since = (chrono::Local::now() - chrono::Duration::days(6))
+        .format("%Y-%m-%d")
+        .to_string();
     let rows = sqlx::query(
         "SELECT substr(created_at,1,10) AS day, SUM(total) AS total, COUNT(*) AS cnt \
-         FROM orders WHERE created_at >= datetime('now','-6 days') \
+         FROM orders WHERE substr(created_at,1,10) >= ? \
          GROUP BY day ORDER BY day ASC",
     )
-    .fetch_all(&*db)
+    .bind(&since)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
