@@ -15,7 +15,7 @@
 
 gPOS Mobile adalah aplikasi kasir mandiri (*standalone mobile POS*) yang dirancang khusus untuk perangkat Android dengan pendekatan **offline-first**. Aplikasi ini menggabungkan mesin backend berbasis Rust dan embedded database SQLite yang berjalan langsung di perangkat dengan antarmuka modern berbasis React 19 dan Tailwind CSS v4.
 
-Aplikasi beroperasi secara penuh tanpa konektivitas internet, menyimpan seluruh data transaksi secara lokal, dan menyediakan fitur sinkronisasi otomatis saat jaringan internet kembali terhubung.
+Aplikasi beroperasi secara penuh tanpa konektivitas internet, menyimpan seluruh data transaksi secara lokal di perangkat. Data belum disinkronkan ke perangkat lain.
 
 ---
 

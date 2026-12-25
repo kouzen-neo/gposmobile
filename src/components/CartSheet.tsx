@@ -1,17 +1,28 @@
 
 
 import { useState } from "react";
-import { useCart, useOfflineQueue, cartTotal } from "@/lib/store";
+import { useCart, useOfflineQueue, cartTotal, type OrderLine } from "@/lib/store";
 import { formatRupiah } from "@/lib/format";
 import { TouchButton } from "@/components/TouchButton";
 import { ThermalReceipt } from "@/components/ThermalReceipt";
 import { CartLineItem } from "@/components/CartLineItem";
 import { X, Receipt, AlertCircle } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, errorMessage, isUnreachable } from "@/lib/api";
 
 interface Props {
   open: boolean;
   onClose: () => void;
+}
+
+// What was sold, frozen at payment time so later cart changes cannot alter the receipt.
+interface Sale {
+  id: string;
+  lines: OrderLine[];
+  total: number;
+  payment: string;
+  paid: number;
+  createdAt: string;
+  offline: boolean;
 }
 
 const PAYMENTS = [
@@ -21,18 +32,79 @@ const PAYMENTS = [
 ];
 
 export function CartSheet({ open, onClose }: Props) {
-  const { lines, inc, dec, remove, setNote, clear } = useCart();
+  const { lines, inc, dec, remove, setNote, clear, beginCheckout, settle, reprice } = useCart();
   const enqueueOffline = useOfflineQueue((s) => s.enqueue);
   const total = cartTotal(lines);
   const [payment, setPayment] = useState("tunai");
   const [paid, setPaid] = useState("");
-  const [done, setDone] = useState<{ id: string; change: number; offline?: boolean } | null>(null);
+  const [done, setDone] = useState<Sale | null>(null);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [clearPending, setClearPending] = useState(false);
 
   const paidNum = Number(paid.replace(/\D/g, "")) || 0;
-  const change = payment === "tunai" ? Math.max(0, paidNum - total) : 0;
+  // An empty field means exact cash.
+  const cash = paidNum > 0 ? paidNum : total;
+  const short = payment === "tunai" && cash < total;
+
+  const pay = async () => {
+    setErrMsg(null);
+    setBusy(true);
+    const sold = lines;
+    const sale: Sale = {
+      id: beginCheckout(),
+      lines: sold,
+      total,
+      payment,
+      paid: payment === "tunai" ? cash : total,
+      createdAt: new Date().toISOString(),
+      offline: false,
+    };
+    const orderLines = sold.map((l) => ({
+      item_id: l.itemId,
+      name: l.name,
+      unit: l.unit,
+      qty: l.qty,
+      unit_price: l.unitPrice,
+      note: l.note,
+    }));
+
+    try {
+      const saved = await api.createOrder({
+        id: sale.id,
+        lines: orderLines,
+        payment,
+        paid: payment === "tunai" ? cash : undefined,
+      });
+      // On a retry the server returns the order as first stored.
+      sale.payment = saved.payment;
+      sale.paid = saved.paid ?? saved.total;
+      sale.createdAt = saved.created_at;
+    } catch (e) {
+      if (!isUnreachable(e)) {
+        setErrMsg(errorMessage(e));
+        // Most likely an outdated price: show the current ones before trying again.
+        await api.listItems().then(reprice, () => {});
+        setBusy(false);
+        return;
+      }
+      sale.offline = true;
+      enqueueOffline({
+        id: sale.id,
+        lines: orderLines,
+        payment,
+        note: "",
+        paid: payment === "tunai" ? cash : undefined,
+        createdAt: sale.createdAt,
+      });
+    }
+
+    // Empty the cart right away: a reload must not offer the same sale again.
+    settle(sold);
+    setPaid("");
+    setDone(sale);
+    setBusy(false);
+  };
 
   const panel = (
     <div className="flex h-full flex-col bg-surface">
@@ -70,16 +142,15 @@ export function CartSheet({ open, onClose }: Props) {
         {done ? (
           <ThermalReceipt
             orderId={done.id}
-            lines={lines}
-            total={total}
-            payment={payment}
-            paid={paidNum}
-            change={done.change}
+            lines={done.lines}
+            total={done.total}
+            payment={done.payment}
+            paid={done.paid}
+            change={done.paid - done.total}
+            createdAt={done.createdAt}
             offline={done.offline}
             onNewOrder={() => {
               setDone(null);
-              setPaid("");
-              clear();
               onClose();
             }}
           />
@@ -115,7 +186,7 @@ export function CartSheet({ open, onClose }: Props) {
                   inputMode="numeric"
                   value={paid}
                   onChange={(e) => setPaid(e.target.value)}
-                  placeholder="0"
+                  placeholder="Kosongkan jika uang pas"
                   className="tabular w-full rounded-md bg-surface-2 px-3 py-2 outline-none"
                 />
 
@@ -142,7 +213,10 @@ export function CartSheet({ open, onClose }: Props) {
 
                 {paidNum > 0 && (
                   <p className="tabular mt-1.5 text-xs text-brand-ink/60">
-                    Kembalian: <span className="font-bold text-ok">{formatRupiah(change)}</span>
+                    {short ? "Kurang: " : "Kembalian: "}
+                    <span className={`font-bold ${short ? "text-error" : "text-ok"}`}>
+                      {formatRupiah(Math.abs(cash - total))}
+                    </span>
                   </p>
                 )}
               </div>
@@ -158,36 +232,8 @@ export function CartSheet({ open, onClose }: Props) {
             <TouchButton
               variant="accent"
               className="w-full"
-              disabled={lines.length === 0 || busy}
-              onClick={async () => {
-                setErrMsg(null);
-                setBusy(true);
-                const orderLines = lines.map((l) => ({
-                  item_id: l.itemId,
-                  name: l.name,
-                  unit: l.unit,
-                  qty: l.qty,
-                  unit_price: l.unitPrice,
-                  note: l.note,
-                }));
-
-                try {
-                  const res = await api.createOrder(orderLines, payment, "");
-                  setDone({ id: res.id, change, offline: false });
-                } catch {
-                  const offlineId = "offline-" + Date.now();
-                  enqueueOffline({
-                    id: offlineId,
-                    lines: orderLines,
-                    payment,
-                    note: "",
-                    createdAt: new Date().toISOString(),
-                  });
-                  setDone({ id: offlineId, change, offline: true });
-                } finally {
-                  setBusy(false);
-                }
-              }}
+              disabled={lines.length === 0 || busy || short}
+              onClick={pay}
             >
               <Receipt size={18} /> Bayar
             </TouchButton>

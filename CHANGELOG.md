@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- New installs start with default categories only. Sample products and sample orders are gone, and the sample orders added by earlier versions are removed on update.
+- Paying cash requires the received amount to cover the total. An empty amount means exact cash.
+- An order that cannot be saved now shows an error instead of being reported as saved offline.
+
+### Fixed
+
+- Reloading or reopening the app after paying no longer offers the same sale again.
+- The receipt no longer changes when items are added for the next customer.
+- Sample products no longer come back after "Reset Database".
+- The cashier is told when a price changed after the item was added to the cart.
+- A price typed as "15.000" is saved as 15000 instead of 15.
+- The 7-day report counts whole local days.
+- Empty names, negative prices, and unknown units or payment methods are refused.
+
 ## [v0.1.0] - 2026-08-30
 
 ### Added

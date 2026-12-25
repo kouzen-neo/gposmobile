@@ -1,4 +1,4 @@
-use crate::models::{Category, CreateItem, Item};
+use crate::models::{Category, CreateItem, Item, MAX_PRICE};
 use sqlx::SqlitePool;
 use tauri::State;
 use uuid::Uuid;
@@ -30,6 +30,7 @@ pub async fn create_category(
     db: State<'_, SqlitePool>,
     name: String,
 ) -> Result<Category, String> {
+    check_name(&name)?;
     let cat = Category {
         id: slug(&name),
         name: name.trim().to_string(),
@@ -55,6 +56,7 @@ pub async fn update_category(
     id: String,
     name: String,
 ) -> Result<(), String> {
+    check_name(&name)?;
     let res = sqlx::query("UPDATE categories SET name=? WHERE id=?")
         .bind(name.trim())
         .bind(&id)
@@ -106,6 +108,32 @@ pub async fn delete_category(db: State<'_, SqlitePool>, id: String) -> Result<()
 
 // --- ITEMS ---
 
+fn check_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Nama tidak boleh kosong".into());
+    }
+    Ok(())
+}
+
+pub async fn check_item(db: &SqlitePool, input: &CreateItem) -> Result<(), String> {
+    check_name(&input.name)?;
+    if !(0..=MAX_PRICE).contains(&input.price) {
+        return Err("Harga tidak valid".into());
+    }
+    if !["pcs", "kg", "service"].contains(&input.unit.as_str()) {
+        return Err("Satuan tidak valid".into());
+    }
+    let found: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM categories WHERE id=?")
+        .bind(&input.category_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if found == 0 {
+        return Err("Pilih kategori dulu".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_items(db: State<'_, SqlitePool>) -> Result<Vec<Item>, String> {
     sqlx::query_as::<_, Item>(
@@ -121,6 +149,7 @@ pub async fn create_item(
     db: State<'_, SqlitePool>,
     input: CreateItem,
 ) -> Result<Item, String> {
+    check_item(&db, &input).await?;
     let item = Item {
         id: uid(),
         name: input.name.trim().to_string(),
@@ -154,10 +183,11 @@ pub async fn update_item(
     id: String,
     input: CreateItem,
 ) -> Result<(), String> {
+    check_item(&db, &input).await?;
     let res = sqlx::query(
         "UPDATE items SET name=?, price=?, category_id=?, unit=?, is_service=?, pinned=? WHERE id=?",
     )
-    .bind(&input.name)
+    .bind(input.name.trim())
     .bind(input.price)
     .bind(&input.category_id)
     .bind(&input.unit)

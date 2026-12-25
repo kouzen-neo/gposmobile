@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { TouchButton } from "@/components/TouchButton";
 import { Pencil, Trash2 } from "lucide-react";
-import { api, type ItemDTO, type CategoryDTO } from "@/lib/api";
+import { api, errorMessage, type ItemDTO, type CategoryDTO } from "@/lib/api";
 
 interface Props {
   cats: CategoryDTO[];
@@ -28,28 +28,39 @@ export function ItemForm({
   const [pinned, setPinned] = useState(initial?.pinned ?? false);
   const [newCat, setNewCat] = useState("");
   const [showNewCat, setShowNewCat] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
 
   async function addCategory() {
     const label = newCat.trim();
     if (!label) return;
-    const c = await api.createCategory(label);
-    onCategoriesChange(c);
-    setCategoryId(c.id);
-    setNewCat("");
+    setErrMsg(null);
+    try {
+      const c = await api.createCategory(label);
+      onCategoriesChange(c);
+      setCategoryId(c.id);
+      setNewCat("");
+    } catch (e) {
+      setErrMsg(errorMessage(e));
+    }
   }
 
   async function save() {
     const body = {
       name,
-      price: Number(price) || 0,
+      price: Number(price.replace(/\D/g, "")) || 0, // "15.000" is 15000
       category_id: categoryId,
       unit,
       is_service: isService,
       pinned,
     };
-    if (initial) await api.updateItem(initial.id, body);
-    else await api.createItem(body);
-    onSaved();
+    setErrMsg(null);
+    try {
+      if (initial) await api.updateItem(initial.id, body);
+      else await api.createItem(body);
+      onSaved();
+    } catch (e) {
+      setErrMsg(errorMessage(e));
+    }
   }
 
   return (
@@ -188,6 +199,7 @@ export function ItemForm({
           />
           Pin (tampil di atas)
         </label>
+        {errMsg && <p className="mb-3 text-xs text-error">{errMsg}</p>}
         <div className="flex gap-2">
           <TouchButton variant="ghost" className="flex-1" onClick={onClose}>
             Batal
